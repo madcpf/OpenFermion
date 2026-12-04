@@ -351,3 +351,62 @@ class SpinExchangeTest(unittest.TestCase):
             two_body_coefficients, spin_basis=True
         )
         self.assertGreater(len(eigenvalues), 0)
+
+    def test_hubbard_model_low_rank_decomposition_consistency(self):
+        """Fermi-Hubbard Hamiltonians preserve two-body terms after fermionic conversion."""
+        from openfermion import fermi_hubbard, get_interaction_operator
+
+        hubbard_fermion = fermi_hubbard(2, 2, tunneling=1.0, coulomb=4.0)
+        hubbard_interaction = get_interaction_operator(hubbard_fermion)
+        n_qubits = hubbard_interaction.n_qubits
+
+        eigenvalues, one_body_squares, one_body_correction, trunc_error = (
+            low_rank_two_body_decomposition(hubbard_interaction.two_body_tensor)
+        )
+        self.assertAlmostEqual(trunc_error, 0.0)
+        self.assertGreater(numpy.max(numpy.abs(eigenvalues)), 0.0)
+
+        decomposed_operator = FermionOperator((), hubbard_interaction.constant)
+        one_body_coefficients = hubbard_interaction.one_body_tensor + one_body_correction
+        for p, q in itertools.product(range(n_qubits), repeat=2):
+            decomposed_operator += FermionOperator(((p, 1), (q, 0)), one_body_coefficients[p, q])
+
+        for l_idx, lam in enumerate(eigenvalues):
+            one_body_op = FermionOperator()
+            for p, q in itertools.product(range(n_qubits), repeat=2):
+                one_body_op += FermionOperator(((p, 1), (q, 0)), one_body_squares[l_idx, p, q])
+            decomposed_operator += lam * (one_body_op**2)
+
+        difference = normal_ordered(decomposed_operator - hubbard_fermion)
+        self.assertAlmostEqual(0.0, difference.induced_norm())
+
+    def test_get_interaction_operator_roundtrip_consistency(self):
+        """Antisymmetrized tensors from get_interaction_operator reconstruct accurately."""
+        from openfermion import get_interaction_operator
+
+        n_orbitals = 3
+        n_qubits = 2 * n_orbitals
+        random_interaction = random_interaction_operator(
+            n_orbitals, expand_spin=True, real=True, seed=11
+        )
+        random_fermion = get_fermion_operator(random_interaction)
+        roundtrip_interaction = get_interaction_operator(random_fermion, n_qubits=n_qubits)
+
+        eigenvalues, one_body_squares, one_body_correction, trunc_error = (
+            low_rank_two_body_decomposition(roundtrip_interaction.two_body_tensor)
+        )
+        self.assertAlmostEqual(trunc_error, 0.0)
+
+        decomposed_operator = FermionOperator((), roundtrip_interaction.constant)
+        one_body_coefficients = roundtrip_interaction.one_body_tensor + one_body_correction
+        for p, q in itertools.product(range(n_qubits), repeat=2):
+            decomposed_operator += FermionOperator(((p, 1), (q, 0)), one_body_coefficients[p, q])
+
+        for l_idx, lam in enumerate(eigenvalues):
+            one_body_op = FermionOperator()
+            for p, q in itertools.product(range(n_qubits), repeat=2):
+                one_body_op += FermionOperator(((p, 1), (q, 0)), one_body_squares[l_idx, p, q])
+            decomposed_operator += lam * (one_body_op**2)
+
+        difference = normal_ordered(decomposed_operator - random_fermion)
+        self.assertAlmostEqual(0.0, difference.induced_norm())

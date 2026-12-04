@@ -62,22 +62,38 @@ def get_chemist_two_body_coefficients(two_body_coefficients, spin_basis=True):
         n_orbitals = n_orbitals // 2
         alpha_indices = list(range(0, n_orbitals * 2, 2))
         beta_indices = list(range(1, n_orbitals * 2, 2))
-        # Extract the αα→ββ block, which is the only block used by the
-        # spatial-orbital low-rank decomposition.
-        alpha_alpha_beta_beta = chemist_two_body_coefficients[
-            numpy.ix_(alpha_indices, alpha_indices, beta_indices, beta_indices)
-        ]
+        # Antisymmetrize the physicist tensor first so any valid normal-ordered
+        # representation (e.g., fermi_hubbard or get_interaction_operator) yields
+        # the canonical spatial chemist tensor: h_anti[2p, 2r+1, 2s+1, 2q] = 0.5 * g[p, q, r, s].
+        h_anti = 0.25 * (
+            two_body_coefficients
+            - numpy.transpose(two_body_coefficients, [1, 0, 2, 3])
+            - numpy.transpose(two_body_coefficients, [0, 1, 3, 2])
+            + numpy.transpose(two_body_coefficients, [1, 0, 3, 2])
+        )
+        alpha_alpha_beta_beta = 2.0 * numpy.transpose(
+            h_anti[numpy.ix_(alpha_indices, beta_indices, beta_indices, alpha_indices)],
+            [0, 3, 1, 2],
+        )
 
-        # Validate spin-symmetry by checking that the extracted block is
-        # symmetric when reshaped to a matrix. For a spin-symmetric interaction
-        # the chemist tensor satisfies g[p,q,r,s] == g[r,s,p,q] (up to
-        # permutation symmetry), which makes the reshaped matrix symmetric.
-        # General spin-dependent interactions such as spin-exchange Hamiltonians
-        # produce an asymmetric matrix here and cannot be handled by this
-        # spatial-orbital downfolding approach.
+        # Validate spin-symmetry both via matrix-transpose symmetry and by checking
+        # that reconstructing the full spin-orbital interaction from the extracted
+        # spatial chemist tensor reproduces h_anti across all spin sectors.
         flat = numpy.reshape(alpha_alpha_beta_beta, (n_orbitals**2, n_orbitals**2))
         spin_asymmetry = numpy.amax(numpy.absolute(flat - flat.T))
-        if spin_asymmetry > EQ_TOLERANCE:
+        reconstructed = numpy.zeros_like(two_body_coefficients, dtype=complex)
+        chemist_phys_block = numpy.transpose(alpha_alpha_beta_beta, [0, 2, 3, 1])
+        for sigma in range(2):
+            for tau in range(2):
+                reconstructed[sigma::2, tau::2, tau::2, sigma::2] = chemist_phys_block
+        reconstructed_anti = 0.25 * (
+            reconstructed
+            - numpy.transpose(reconstructed, [1, 0, 2, 3])
+            - numpy.transpose(reconstructed, [0, 1, 3, 2])
+            + numpy.transpose(reconstructed, [1, 0, 3, 2])
+        )
+        spin_sector_mismatch = numpy.amax(numpy.absolute(reconstructed_anti - h_anti))
+        if spin_asymmetry > EQ_TOLERANCE or spin_sector_mismatch > EQ_TOLERANCE:
             raise ValueError(
                 'The two-body tensor is not spin-symmetric. The LOW_RANK '
                 'decomposition requires a spin-symmetric interaction when '
@@ -149,9 +165,12 @@ def low_rank_two_body_decomposition(
     full_rank = n_orbitals**2
     interaction_array = numpy.reshape(chemist_two_body_coefficients, (full_rank, full_rank))
 
-    # Make sure interaction array is symmetric and real.
+    # Make sure interaction array and input integrals are symmetric and real.
     asymmetry = numpy.amax(numpy.absolute(interaction_array - interaction_array.transpose()))
-    imaginary_norm = numpy.amax(numpy.absolute(interaction_array.imag))
+    imaginary_norm = max(
+        numpy.amax(numpy.absolute(interaction_array.imag)),
+        numpy.amax(numpy.absolute(numpy.asarray(two_body_coefficients).imag)),
+    )
     if asymmetry > EQ_TOLERANCE or imaginary_norm > EQ_TOLERANCE:
         raise ValueError(
             'The two-body coefficient tensor failed the symmetry or reality '
